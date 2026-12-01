@@ -2,7 +2,7 @@
 
 Releases are tagged `vX.Y.Z`. Update with `orca plugin update matiaz.pulse`.
 
-## Unreleased
+## 0.3.0
 
 - Codex usage. The Activity box gets a **Codex** tab next to GitHub and Claude: daily tokens from the Codex session logs, plus plan limits read from `codex app-server`. Each AI tab appears only when Pulse finds usage for that tool. New settings **Show usage: Claude Code** and **Show usage: Codex** turn each tab off.
 - Plan-limit bars now follow the selected tab; the GitHub tab no longer shows the Claude bars.
