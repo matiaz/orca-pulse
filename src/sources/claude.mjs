@@ -5,12 +5,13 @@ import path from "node:path";
 import { isoDay } from "../lib/days.mjs";
 import { clean } from "../lib/sanitize.mjs";
 import { quartileLevels } from "../lib/store.mjs";
+import { MAX_LINE_BYTES, listTranscripts, scanFile } from "../lib/jsonl.mjs";
+
+export { splitComplete } from "../lib/jsonl.mjs";
 
 const SCAN_FILE = "claude-scan.json";
 const HISTORY_FILE = "claude-history.json";
 const RESCAN_AFTER_MS = 30 * 1000;
-const MAX_LINE_BYTES = 2 * 1024 * 1024;
-const READ_CHUNK_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 5000;
 const DEFAULT_MAX_DEPTH = 6;
 const MAX_SEEN = 200000;
@@ -91,12 +92,6 @@ export function parseLines(text, seen = new Map(), { maxSeen = MAX_SEEN, now = D
   return { byDay, seen };
 }
 
-export function splitComplete(buffer) {
-  const last = buffer.lastIndexOf(0x0a);
-  if (last < 0) return { text: "", consumed: 0 };
-  return { text: buffer.subarray(0, last + 1).toString("utf8"), consumed: last + 1 };
-}
-
 export function resolveConfigDir(setting, env, home) {
   const usable = (value) => typeof value === "string" && value.trim() && path.isAbsolute(value.trim());
   if (usable(setting)) return setting.trim();
@@ -108,84 +103,8 @@ export function defaultConfigDir(setting) {
   return resolveConfigDir(setting, process.env, os.homedir());
 }
 
-async function listTranscripts(root, maxFiles, maxDepth, maxPerDir) {
-  const files = [];
-  try {
-    if ((await fsp.lstat(root)).isSymbolicLink()) return files;
-  } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return files;
-    throw error;
-  }
-  async function walk(dir, depth) {
-    let entries;
-    try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
-    } catch (error) {
-      if (depth === 0) throw error;
-      return;
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    let inDir = 0;
-    for (const entry of entries) {
-      if (files.length >= maxFiles) return;
-      if (entry.isSymbolicLink()) continue;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (depth < maxDepth) await walk(full, depth + 1);
-      } else if (entry.isFile() && entry.name.endsWith(".jsonl") && inDir < maxPerDir) {
-        files.push(full);
-        inDir++;
-      }
-    }
-  }
-  await walk(root, 0);
-  return files;
-}
-
 function addInto(target, source) {
   for (const [day, cost] of Object.entries(source)) target.set(day, (target.get(day) ?? 0) + cost);
-}
-
-async function scanFile(file, known, seen, increments, openFile, parseOptions) {
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
-  const handle = await openFile(file, flags);
-  try {
-    const info = await handle.stat();
-    if (!info.isFile()) return null;
-    const size = info.size;
-    const from = known && known.o <= size ? known.o : 0;
-    if (from === size) return { o: size };
-    let position = from;
-    let carry = Buffer.alloc(0);
-    let skipping = false;
-    while (position < size) {
-      const length = Math.min(READ_CHUNK_BYTES, size - position);
-      const chunk = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(chunk, 0, length, position);
-      if (bytesRead === 0) break;
-      position += bytesRead;
-      let data = skipping ? chunk.subarray(0, bytesRead) : Buffer.concat([carry, chunk.subarray(0, bytesRead)]);
-      if (skipping) {
-        const newline = data.indexOf(0x0a);
-        if (newline < 0) {
-          carry = Buffer.alloc(0);
-          continue;
-        }
-        data = data.subarray(newline + 1);
-        skipping = false;
-      }
-      const { text, consumed } = splitComplete(data);
-      if (text) addInto(increments, parseLines(text, seen, parseOptions).byDay);
-      carry = data.subarray(consumed);
-      if (carry.length > MAX_LINE_BYTES) {
-        carry = Buffer.alloc(0);
-        skipping = true;
-      }
-    }
-    return { o: position - carry.length };
-  } finally {
-    await handle.close();
-  }
 }
 
 function reviveState(raw) {
@@ -252,7 +171,7 @@ export function createClaude({
     for (const file of found) {
       const known = state.files.get(file);
       try {
-        const result = await scanFile(file, known, state.seen, increments, openFile, parseOptions);
+        const result = await scanFile(file, known, (text) => addInto(increments, parseLines(text, state.seen, parseOptions).byDay), openFile);
         if (!result) continue;
         nextFiles.set(file, result);
         if (result.o !== known?.o) changed = true;

@@ -1,7 +1,9 @@
 import { applyToolPath, removePrivateTmpDir } from "../src/lib/env.mjs";
-import { claude as claudeCli, gh, git, run } from "../src/lib/exec.mjs";
+import { claude as claudeCli, codex as codexRpc, gh, git, run } from "../src/lib/exec.mjs";
 import { readJson, writeJson } from "../src/lib/store.mjs";
 import { createClaude, defaultConfigDir } from "../src/sources/claude.mjs";
+import { createCodex } from "../src/sources/codex.mjs";
+import { createCodexLimits } from "../src/sources/codex-limits.mjs";
 import { createGit } from "../src/sources/git.mjs";
 import { createGithub } from "../src/sources/github.mjs";
 import { createLimits } from "../src/sources/limits.mjs";
@@ -19,7 +21,7 @@ function createSources(setting) {
     github: createGithub({ gh, readJson, writeJson, now: Date.now }),
     claude: createClaude({ getConfigDir, readJson, writeJson, now: Date.now }),
     limits: createLimits({
-      enabled: () => setting("claude.planLimits") === true,
+      enabled: () => setting("claude.planLimits") === true && setting("usage.claude") !== false,
       fetch: globalThis.fetch,
       now: Date.now,
       readJson,
@@ -27,6 +29,8 @@ function createSources(setting) {
       getConfigDir,
       run,
     }),
+    codex: createCodex({ readJson, writeJson, now: Date.now }),
+    codexLimits: createCodexLimits({ enabled: () => setting("usage.codex") !== false, codex: codexRpc, now: Date.now, readJson, writeJson }),
     git: createGit({ git, gh, claude: claudeCli, now: Date.now, aiEnabled: () => setting("git.aiMessages") !== false }),
   };
 }

@@ -186,12 +186,12 @@ button[aria-pressed="true"] {
   display: inline-flex;
 }
 
-.seg button:first-child {
+.seg button:not(:last-child) {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
 
-.seg button:last-child {
+.seg button:not(:first-child) {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
   margin-left: -1px;

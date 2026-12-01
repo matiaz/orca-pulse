@@ -22,8 +22,10 @@ function fakeSources(state) {
       snapshot: () => ({ items: state.items, updatedAt: "2026-11-10T00:00:00.000Z", error: null, hint: null }),
     },
     github: { sync: async () => {}, snapshot: () => ({ login: "me", days: {}, updatedAt: null, error: null, hint: null }) },
-    claude: { sync: async () => {}, snapshot: () => ({ days: {}, updatedAt: null, error: null, hint: null }) },
-    limits: { sync: async () => ({ enabled: false }), snapshot: () => ({ enabled: false }) },
+    claude: { sync: async () => calls.push(["claudeSync"]), snapshot: () => ({ days: state.claudeDays ?? {}, updatedAt: null, error: null, hint: null }) },
+    limits: { sync: async () => ({ enabled: false }), snapshot: () => state.limits ?? { enabled: false } },
+    codex: { sync: async () => calls.push(["codexSync"]), snapshot: () => ({ days: state.codexDays ?? {}, updatedAt: null, error: null, hint: null }) },
+    codexLimits: { sync: async () => ({ enabled: false }), snapshot: () => state.codexLimits ?? { enabled: false } },
     merge: {
       check: async (pr) => {
         calls.push(["check", pr.url]);
@@ -229,8 +231,9 @@ test("snapshot handler returns the full shape", async () => {
   const h = harness();
   await h.pulse.start();
   const snapshot = await h.handlers.get("pulse.snapshot")();
-  assert.deepEqual(Object.keys(snapshot).sort(), ["focus", "git", "heatmap", "limits", "pulls", "updatedAt"]);
-  assert.deepEqual(Object.keys(snapshot.heatmap).sort(), ["claude", "github", "offset", "source"]);
+  assert.deepEqual(Object.keys(snapshot).sort(), ["focus", "git", "heatmap", "pulls", "updatedAt", "usage"]);
+  assert.deepEqual(Object.keys(snapshot.heatmap).sort(), ["claude", "codex", "github", "offset", "source", "tabs"]);
+  assert.deepEqual(Object.keys(snapshot.usage).sort(), ["claude", "codex"]);
   h.pulse.dispose();
 });
 
@@ -754,4 +757,83 @@ test("review store entries are kept for PRs still listed", async () => {
   assert.deepEqual(Object.keys(h.stored()), ["https://github.com/acme/app/pull/7"]);
   assert.equal(h.stored()["https://github.com/acme/app/pull/7"].lastSeen, h.clock.now);
   h.pulse.dispose();
+});
+
+const usageState = (overrides = {}) => ({
+  items: [],
+  claudeDays: { "2026-11-09": [1.5, 4] },
+  limits: { enabled: true, fiveHour: { pct: 10 }, sevenDay: null },
+  codexDays: { "2026-11-09": [1000, 4] },
+  codexLimits: { enabled: true, available: true, windows: [{ label: "Current week (7 days)", pct: 26, resetsAt: null }] },
+  ...overrides,
+});
+
+test("every tool with usage gets a tab after GitHub", async () => {
+  const h = harness({ state: usageState() });
+  await h.pulse.start();
+  const snapshot = await h.handlers.get("pulse.snapshot")();
+  assert.deepEqual(snapshot.heatmap.tabs, ["github", "claude", "codex"]);
+  assert.equal(snapshot.usage.codex.windows[0].label, "Current week (7 days)");
+  h.pulse.dispose();
+});
+
+test("tools without usage get no tab", async () => {
+  const h = harness({ state: usageState({ claudeDays: {}, limits: { enabled: true, fiveHour: null, sevenDay: null }, codexDays: {}, codexLimits: { enabled: true, available: false, windows: [] } }) });
+  await h.pulse.start();
+  assert.deepEqual((await h.handlers.get("pulse.snapshot")()).heatmap.tabs, ["github"]);
+  h.pulse.dispose();
+});
+
+test("Codex limits alone or Codex days alone are enough for its tab", async () => {
+  const limitsOnly = harness({ state: usageState({ codexDays: {} }) });
+  await limitsOnly.pulse.start();
+  assert.ok((await limitsOnly.handlers.get("pulse.snapshot")()).heatmap.tabs.includes("codex"));
+  limitsOnly.pulse.dispose();
+  const daysOnly = harness({ state: usageState({ codexLimits: { enabled: true, available: false, windows: [] } }) });
+  await daysOnly.pulse.start();
+  assert.ok((await daysOnly.handlers.get("pulse.snapshot")()).heatmap.tabs.includes("codex"));
+  daysOnly.pulse.dispose();
+});
+
+test("usage toggles hide their tabs and stop scanning, and all off leaves only GitHub", async () => {
+  const settings = { "usage.claude": false, "usage.codex": false };
+  const h = harness({ state: usageState(), extra: { settings } });
+  await h.pulse.start();
+  await h.pulse.tick();
+  await settle();
+  assert.deepEqual((await h.handlers.get("pulse.snapshot")()).heatmap.tabs, ["github"]);
+  assert.equal(h.sources.calls.some(([name]) => name === "claudeSync" || name === "codexSync"), false);
+  h.pulse.dispose();
+
+  const some = harness({ state: usageState(), extra: { settings: { "usage.claude": false } } });
+  await some.pulse.start();
+  await some.pulse.tick();
+  await settle();
+  assert.deepEqual((await some.handlers.get("pulse.snapshot")()).heatmap.tabs, ["github", "codex"]);
+  assert.ok(some.sources.calls.some(([name]) => name === "codexSync"));
+  some.pulse.dispose();
+});
+
+test("picking a tool tab is kept, and an unavailable pick falls back to GitHub", async () => {
+  const h = harness({ state: usageState() });
+  await h.pulse.start();
+  assert.deepEqual(await h.handlers.get("heatmap.source")({ source: "codex" }), { source: "codex" });
+  assert.equal((await h.handlers.get("pulse.snapshot")()).heatmap.source, "codex");
+  h.state.codexDays = {};
+  h.state.codexLimits = { enabled: true, available: false, windows: [] };
+  assert.equal((await h.handlers.get("pulse.snapshot")()).heatmap.source, "github");
+  h.state.codexDays = usageState().codexDays;
+  assert.equal((await h.handlers.get("pulse.snapshot")()).heatmap.source, "codex");
+  h.pulse.dispose();
+});
+
+test("the default source setting accepts tool tabs and falls back when hidden", async () => {
+  const shown = harness({ state: usageState(), extra: { settings: { "heatmap.defaultSource": "codex" } } });
+  await shown.pulse.start();
+  assert.equal((await shown.handlers.get("pulse.snapshot")()).heatmap.source, "codex");
+  shown.pulse.dispose();
+  const hidden = harness({ state: usageState(), extra: { settings: { "heatmap.defaultSource": "codex", "usage.codex": false } } });
+  await hidden.pulse.start();
+  assert.equal((await hidden.handlers.get("pulse.snapshot")()).heatmap.source, "github");
+  hidden.pulse.dispose();
 });

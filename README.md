@@ -2,7 +2,7 @@
 
 A right-sidebar panel for [Orca](https://github.com/stablyai/orca) that keeps three things in view while you work:
 
-- **Activity.** Your GitHub contributions or your Claude Code spend, drawn as a contribution calendar.
+- **Activity.** Your GitHub contributions, Claude Code spend or Codex tokens drawn as a contribution calendar, with Claude Code and Codex plan limits.
 - **Pull requests.** Every open PR you authored, are assigned to, or were asked to review, ranked by what it needs from you next.
 - **Git.** The changes in the focused workspace, with buttons to stage, write a commit message with Claude, commit, pull, push, and open a pull request.
 
@@ -55,18 +55,22 @@ A development folder overrides an installed plugin with the same key, and Orca r
 
 ### Activity heatmap
 
-Toggle between two sources:
+A segmented control switches between **GitHub** and one tab for each AI tool Pulse finds usage for on this machine. A tool gets a tab only when its **Show usage** setting is on (the default) and Pulse could read its usage; otherwise Pulse shows nothing for it. With every tool off or unavailable, only the GitHub calendar is shown.
 
 - **GitHub:** the contribution counts from your GitHub profile calendar, fetched with `gh api graphql`. Today's counts refresh every 10 minutes; up to 5 years of history.
-- **Claude:** the estimated daily cost of your Claude Code usage, computed from the session transcripts in `~/.claude/projects` and priced at public API rates. It is an estimate, not a bill, and covers only this machine. Pulse keeps its own daily totals, so the calendar keeps your history after Claude Code deletes old transcripts.
+- **Claude:** the estimated daily cost of your Claude Code usage, computed from the session transcripts in `~/.claude/projects` and priced at public API rates. It is an estimate, not a bill, and covers only this machine. Pulse keeps its own daily totals, so the calendar keeps your history after Claude Code deletes old transcripts. Below it, your [Claude plan limits](#plan-limits).
+- **Codex:** the tokens Codex used each day (input not served from cache, plus output), read from the session logs in `~/.codex/sessions` and `~/.codex/archived_sessions` (`$CODEX_HOME` if the worker sees it). Below it, your Codex plan limits.
 
-Hover a day for its value. **‹** and **›** page 4 weeks at a time, **today** jumps back. The chosen source and position are remembered.
+Hover a day for its value. **‹** and **›** page 4 weeks at a time, **today** jumps back. The chosen tab and position are remembered; if the chosen tool later has no usage, the panel shows GitHub until it does.
 
-### Claude plan limits
+### Plan limits
 
-On by default. Shows your 5-hour and 7-day usage as bars (yellow at 70%, red at 90%) with reset times. These are the numbers Claude Code's `/usage` shows and need a Claude Pro or Max login. Turn off **Show Claude plan limits** if you don't want Pulse to read your Claude Code OAuth token.
+Each AI tab shows its usage as bars (yellow at 70%, red at 90%) with reset times. The GitHub tab shows none.
 
-When enabled, Pulse reads your Claude Code OAuth token on each refresh: from the macOS keychain (`Claude Code-credentials`) on macOS, or from `<claude config folder>/.credentials.json` on other platforms. It sends the token only to `https://api.anthropic.com/api/oauth/usage`, every 2 minutes, backing off 10 minutes after a 401, 403 or 429. The token is never stored or logged; only the percentages are cached.
+- **Claude Code:** your 5-hour and 7-day usage, the numbers Claude Code's `/usage` shows; needs a Claude Pro or Max login. Turn off **Show Claude plan limits** if you don't want Pulse to read your Claude Code OAuth token. When enabled, Pulse reads the token on each refresh: from the macOS keychain (`Claude Code-credentials`) on macOS, or from `<claude config folder>/.credentials.json` on other platforms. It sends the token only to `https://api.anthropic.com/api/oauth/usage`, every 2 minutes, backing off 10 minutes after a 401, 403 or 429.
+- **Codex:** your Codex plan windows (for example the 7-day window), read every 5 minutes by starting `codex app-server` and asking it `account/rateLimits/read`, the same request the Codex app makes. Codex talks to OpenAI with its own sign-in; Pulse never reads the Codex token. Needs `codex` on `PATH` and a ChatGPT sign-in.
+
+Tokens are never stored or logged; only the percentages are cached.
 
 ### Pull requests
 
@@ -180,7 +184,7 @@ Buttons you press behave like running git in a terminal. See [SECURITY.md](SECUR
 
 ### Status bar and notifications
 
-- **Status bar:** a summary of the most urgent PR badge (for example `2 to merge` or `1 CI failed`), plus the 5-hour plan usage when plan limits are on. Its color follows the worst state, and the tooltip lists every count. Clicking it toggles the sidebar.
+- **Status bar:** a summary of the most urgent PR badge (for example `2 to merge` or `1 CI failed`), plus the Claude 5-hour plan usage when Claude plan limits are on. Its color follows the worst state, and the tooltip lists every count. Clicking it toggles the sidebar.
 - **Notifications:** a desktop notification when a PR newly becomes `merge` (**Ready to merge**) or `ci failed` (**CI failed**), at most 5 per refresh, and when Pulse starts a review, merges a PR or fails to merge one. Turn them off with **Notify on pull request changes**.
 - **Pulse: Refresh** in the command palette refreshes every source at once.
 
@@ -192,9 +196,10 @@ Buttons you press behave like running git in a terminal. See [SECURITY.md](SECUR
 | git fetch | 2 min |
 | branch PR and checks, or pushed commit checks | 60 s, and right after a push |
 | pull requests | 2 min |
-| Claude transcripts | 30 s |
+| Claude transcripts, Codex session logs | 30 s |
 | GitHub contributions (today) | 10 min |
-| plan limits | 2 min, 10 min backoff |
+| Claude plan limits | 2 min, 10 min backoff |
+| Codex plan limits | 5 min |
 
 ## Settings
 
@@ -203,7 +208,9 @@ Under Settings → Plugins → Pulse.
 | Key | Title | Default | Meaning |
 | --- | --- | --- | --- |
 | `claude.planLimits` | Show Claude plan limits | `true` | Read the Claude Code OAuth token and fetch 5-hour and 7-day usage from `api.anthropic.com`. |
-| `heatmap.defaultSource` | Heatmap source | `github` | Source shown until you pick one in the panel: `github` (GitHub contributions) or `claude` (Claude cost). After you pick, the panel remembers your choice. |
+| `heatmap.defaultSource` | Heatmap source | `github` | Tab shown until you pick one in the panel: `github` (GitHub contributions), `claude` (Claude cost) or `codex` (Codex tokens). A tool tab that is off or has no usage falls back to GitHub. After you pick, the panel remembers your choice. |
+| `usage.claude` | Show usage: Claude Code | `true` | Show the Claude tab when Claude Code usage is found. When off, Pulse also stops reading transcripts and plan limits. |
+| `usage.codex` | Show usage: Codex | `true` | Show the Codex tab when Codex usage is found. When off, Pulse stops reading Codex logs and running `codex app-server`. |
 | `notifications.prs` | Notify on pull request changes | `true` | Desktop notification when a PR becomes ready to merge or its CI fails, and when Pulse starts a review or merges. |
 | `git.aiMessages` | AI commit and PR messages | `true` | Show **message** and let **create pr** write the title and description with your local `claude` CLI. When off, **create pr** uses `gh pr create --fill`. |
 | `claude.configDir` | Claude config folder | `""` | Absolute path to the Claude Code config folder, used for transcripts and (outside macOS) credentials. Empty uses `$CLAUDE_CONFIG_DIR` if the worker sees it, otherwise `~/.claude`. |
@@ -249,12 +256,14 @@ There is no telemetry. What leaves your machine:
 | Your git remotes, via `git` | Background fetch, **pull**, **push** | Normal git traffic. |
 | Anthropic, via your `claude` CLI | Only when you press **message** or **create pr** | Branch name, file list, commit subjects, the PR template and the diff, with secret-looking files excluded and the diff capped at 24,000 characters. |
 | Anthropic, via the Claude Code agent | When you confirm **review**, or when auto review starts one (on by default) | Whatever the agent reads while reviewing, like any Claude Code session. |
-| `api.anthropic.com` | Every 2 minutes while **Show Claude plan limits** is on (the default) | Your Claude Code OAuth token, to read your usage. |
+| `api.anthropic.com` | Every 2 minutes while **Show Claude plan limits** and **Show usage: Claude Code** are on (the default) | Your Claude Code OAuth token, to read your usage. |
+| OpenAI, via your `codex` CLI | Every 5 minutes while **Show usage: Codex** is on (the default) and `codex` is installed | Whatever `codex app-server` sends to read your plan limits, with its own sign-in. |
 
 What stays local:
 
 - Claude Code transcripts are read from `<claude config folder>/projects`; only the usage, model, timestamp and message ids are used.
-- Pulse's state lives in `$XDG_STATE_HOME/orca-pulse` (default `~/.local/state/orca-pulse`): caches of PRs, contributions, Claude daily totals and plan-limit percentages, the heatmap view, the terminal-to-workspace map, and the PRs Pulse started a review for (`reviews.json`, with merge errors; entries are dropped 14 days after the PR leaves the list). The folder is `0700` and the files `0600`. Delete it to reset Pulse.
+- Codex session logs are read from `~/.codex/sessions` and `~/.codex/archived_sessions`; only the token totals and timestamps of `token_count` events are used.
+- Pulse's state lives in `$XDG_STATE_HOME/orca-pulse` (default `~/.local/state/orca-pulse`): caches of PRs, contributions, Claude and Codex daily totals and plan-limit percentages, the heatmap view, the terminal-to-workspace map, and the PRs Pulse started a review for (`reviews.json`, with merge errors; entries are dropped 14 days after the PR leaves the list). The folder is `0700` and the files `0600`. Delete it to reset Pulse.
 - The panel stores the box order and collapsed state in its own browser storage.
 
 ## Troubleshooting

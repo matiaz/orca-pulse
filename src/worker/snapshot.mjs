@@ -23,21 +23,31 @@ export function trimDays(days, anchor, span) {
   return out;
 }
 
-function windowView(window, now) {
-  return window ? { pct: window.pct, resetsAt: window.resetsAt, resetLabel: resetLabel(window.resetsAt, now) } : null;
+function windowView(label, window, now) {
+  return { label, pct: window.pct, resetsAt: window.resetsAt ?? null, resetLabel: resetLabel(window.resetsAt, now) };
+}
+
+function statusFields(usage) {
+  return {
+    updatedAt: usage.updatedAt ?? null,
+    backoffUntil: usage.backoffUntil ?? null,
+    error: usage.error ?? null,
+    hint: usage.hint ?? null,
+  };
 }
 
 export function limitsView(limits, now) {
   if (!limits?.enabled) return { enabled: false };
-  return {
-    enabled: true,
-    fiveHour: windowView(limits.fiveHour, now),
-    sevenDay: windowView(limits.sevenDay, now),
-    updatedAt: limits.updatedAt ?? null,
-    backoffUntil: limits.backoffUntil ?? null,
-    error: limits.error ?? null,
-    hint: limits.hint ?? null,
-  };
+  const windows = [];
+  if (limits.fiveHour) windows.push(windowView("Current session (5 hours)", limits.fiveHour, now));
+  if (limits.sevenDay) windows.push(windowView("Current week (7 days)", limits.sevenDay, now));
+  return { enabled: true, windows, ...statusFields(limits) };
+}
+
+export function usageView(usage, now) {
+  if (!usage?.enabled) return { enabled: false };
+  const windows = (Array.isArray(usage.windows) ? usage.windows : []).map((window) => windowView(window.label, window, now));
+  return { enabled: true, windows, ...statusFields(usage) };
 }
 
 function gitView(git, files) {
@@ -53,21 +63,26 @@ function latest(values) {
   return present.length ? present.reduce((a, b) => (a > b ? a : b)) : null;
 }
 
-function build({ view, github, claude, limits, pulls, git, focus, now }, step) {
+function build({ view, github, claude, limits, codex, codexLimits, pulls, git, focus, now }, step) {
   const anchor = addDays(startOfDay(now), -7 * view.offset);
   const items = Array.isArray(pulls?.items) ? pulls.items.slice(0, step.pulls) : [];
   return {
     heatmap: {
       source: view.source,
       offset: view.offset,
+      tabs: Array.isArray(view.tabs) ? view.tabs : ["github"],
       github: { ...github, days: trimDays(github?.days, anchor, step.span) },
       claude: { ...claude, days: trimDays(claude?.days, anchor, step.span) },
+      codex: { ...codex, days: trimDays(codex?.days, anchor, step.span) },
     },
-    limits: limitsView(limits, now),
+    usage: {
+      claude: limitsView(limits, now),
+      codex: usageView(codexLimits, now),
+    },
     pulls: { ...pulls, items },
     git: gitView(git, step.files),
     focus: focus ?? { via: null, workspaceId: null, candidates: [] },
-    updatedAt: latest([github?.updatedAt, claude?.updatedAt, pulls?.updatedAt, limits?.updatedAt]),
+    updatedAt: latest([github?.updatedAt, claude?.updatedAt, codex?.updatedAt, pulls?.updatedAt, limits?.updatedAt, codexLimits?.updatedAt]),
   };
 }
 

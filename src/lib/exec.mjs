@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
 
-export const ALLOWED = new Set(["git", "gh", "claude", "security", "pbcopy", "wl-copy", "xclip", "xsel"]);
+export const ALLOWED = new Set(["git", "gh", "claude", "codex", "security", "pbcopy", "wl-copy", "xclip", "xsel"]);
 
 const ABSOLUTE_BINS = { darwin: { security: "/usr/bin/security" } };
 
@@ -9,6 +9,7 @@ const TOOL_ENV_EXACT = new Set(["HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMP
 const TOOL_ENV_PREFIX = ["LC_", "XDG_", "GH_", "CLAUDE_", "ANTHROPIC_"];
 const CLAUDE_ENV_EXACT = new Set(["HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "TERM", "LANG", "SSH_AUTH_SOCK"]);
 const CLAUDE_ENV_PREFIX = ["LC_", "XDG_", "CLAUDE_", "ANTHROPIC_"];
+const CODEX_ENV_PREFIX = ["LC_", "XDG_", "CODEX_"];
 
 const GIT_CONFIG = [
   ["core.fsmonitor", "false"],
@@ -69,11 +70,24 @@ export function claudeEnv(base, extra) {
   return pickEnv(base, CLAUDE_ENV_EXACT, CLAUDE_ENV_PREFIX, extra);
 }
 
+export function codexEnv(base, extra) {
+  return pickEnv(base, CLAUDE_ENV_EXACT, CODEX_ENV_PREFIX, extra);
+}
+
 function osUserName() {
   try {
     return os.userInfo().username || null;
   } catch {
     return null;
+  }
+}
+
+function killTree(child, posix) {
+  try {
+    if (posix && child.pid) process.kill(-child.pid, "SIGKILL");
+    else child.kill("SIGKILL");
+  } catch {
+    child.kill("SIGKILL");
   }
 }
 
@@ -89,14 +103,7 @@ export function run(bin, args, { cwd, input, timeoutMs = 30000, maxBytes = 8 * 1
     let stderr = "";
     let size = 0;
     let failure = null;
-    const kill = () => {
-      try {
-        if (posix && child.pid) process.kill(-child.pid, "SIGKILL");
-        else child.kill("SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
-    };
+    const kill = () => killTree(child, posix);
     const timer = setTimeout(() => {
       failure = new Error(`${bin} timed out after ${timeoutMs}ms`);
       failure.timedOut = true;
@@ -147,4 +154,66 @@ export function gh(args, opts = {}) {
 export function claude(args, opts = {}) {
   const { env, ...rest } = opts;
   return run("claude", args, { ...rest, baseEnv: claudeEnv(process.env, env) });
+}
+
+export function rpc(bin, args, { requests, pick, timeoutMs = 15000, maxBytes = 1024 * 1024, baseEnv = process.env } = {}) {
+  if (!ALLOWED.has(bin)) return Promise.reject(new Error(`binary not allowed: ${bin}`));
+  if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) {
+    return Promise.reject(new TypeError("args must be an array of strings"));
+  }
+  const posix = process.platform !== "win32";
+  return new Promise((resolve, reject) => {
+    const child = spawn(resolveBin(bin), args, { env: baseEnv, detached: posix, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+    let buffer = "";
+    let size = 0;
+    let done = false;
+    const finish = (error, value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      killTree(child, posix);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      const failure = new Error(`${bin} timed out after ${timeoutMs}ms`);
+      failure.timedOut = true;
+      finish(failure);
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      size += Buffer.byteLength(chunk);
+      if (size > maxBytes) {
+        const failure = new Error(`${bin} output exceeded ${maxBytes} bytes`);
+        failure.code = "ERR_MAXBUFFER";
+        return finish(failure);
+      }
+      buffer += chunk;
+      let newline;
+      while (!done && (newline = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        let message;
+        try {
+          message = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        let value;
+        try {
+          value = pick(message);
+        } catch (error) {
+          return finish(error);
+        }
+        if (value !== undefined) finish(null, value);
+      }
+    });
+    child.on("error", (error) => finish(error));
+    child.on("close", (code, signal) => finish(new Error(`${bin} exited before answering (${code ?? signal})`)));
+    child.stdin.on("error", () => {});
+    child.stdin.write(requests.map((request) => `${JSON.stringify(request)}\n`).join(""));
+  });
+}
+
+export function codex(args, opts = {}) {
+  return rpc("codex", args, { ...opts, baseEnv: codexEnv(process.env) });
 }

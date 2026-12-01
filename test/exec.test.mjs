@@ -4,13 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { ALLOWED, GIT_FLAGS, claudeEnv, ghEnv, gitConfigEnv, resolveBin, run, git, gitEnv, toolEnv } from "../src/lib/exec.mjs";
+import { ALLOWED, GIT_FLAGS, claudeEnv, codexEnv, ghEnv, gitConfigEnv, resolveBin, rpc, run, git, gitEnv, toolEnv } from "../src/lib/exec.mjs";
 import { toolPath, applyToolPath, privateTmpDir, removePrivateTmpDir } from "../src/lib/env.mjs";
 
 const hasGit = spawnSync("git", ["--version"]).status === 0;
 
 test("ALLOWED lists the permitted binaries", () => {
-  assert.deepEqual([...ALLOWED].sort(), ["claude", "gh", "git", "pbcopy", "security", "wl-copy", "xclip", "xsel"]);
+  assert.deepEqual([...ALLOWED].sort(), ["claude", "codex", "gh", "git", "pbcopy", "security", "wl-copy", "xclip", "xsel"]);
 });
 
 test("run rejects binaries outside the allowlist", async () => {
@@ -247,4 +247,73 @@ test("privateTmpDir creates one private folder lazily and removePrivateTmpDir de
   assert.ok(fs.existsSync(again));
   removePrivateTmpDir();
   removePrivateTmpDir();
+});
+
+async function withNode(work) {
+  ALLOWED.add(process.execPath);
+  try {
+    return await work(process.execPath);
+  } finally {
+    ALLOWED.delete(process.execPath);
+  }
+}
+
+const ECHO_SERVER = `
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id === undefined) return;
+  process.stdout.write("noise\\n" + JSON.stringify({ method: "event" }) + "\\n");
+  process.stdout.write(JSON.stringify({ id: message.id, result: { echo: message.method } }) + "\\n");
+});
+`;
+
+test("rpc rejects binaries outside the allowlist", async () => {
+  await assert.rejects(() => rpc("sh", ["-c", "true"], { requests: [], pick: () => 1 }), /binary not allowed: sh/);
+});
+
+test("rpc keeps stdin open, skips noise and resolves with the first picked message", async () => {
+  const result = await withNode((bin) =>
+    rpc(bin, ["-e", ECHO_SERVER], {
+      requests: [{ id: 1, method: "initialize" }, { method: "initialized" }, { id: 2, method: "read" }],
+      pick: (message) => (message.id === 2 ? message.result : undefined),
+    }),
+  );
+  assert.deepEqual(result, { echo: "read" });
+});
+
+test("rpc rejects when the process exits before answering", async () => {
+  await withNode((bin) =>
+    assert.rejects(() => rpc(bin, ["-e", "process.exit(0)"], { requests: [{ id: 1 }], pick: () => undefined }), /exited before answering/),
+  );
+});
+
+test("rpc rejects with timedOut when nothing answers", { skip: process.platform === "win32" }, async () => {
+  await withNode(async (bin) => {
+    const failure = await rpc(bin, ["-e", "setInterval(() => {}, 1000)"], { requests: [], pick: () => undefined, timeoutMs: 200 }).catch((error) => error);
+    assert.equal(failure.timedOut, true);
+  });
+});
+
+test("rpc rejects with ENOENT for a missing binary", async () => {
+  ALLOWED.add("orca-pulse-missing-binary");
+  try {
+    const failure = await rpc("orca-pulse-missing-binary", [], { requests: [], pick: () => 1 }).catch((error) => error);
+    assert.equal(failure.code, "ENOENT");
+  } finally {
+    ALLOWED.delete("orca-pulse-missing-binary");
+  }
+});
+
+test("codexEnv keeps CODEX_ variables and drops tokens of other tools", () => {
+  const env = codexEnv({ HOME: "/h", PATH: "/p", CODEX_HOME: "/c", GH_TOKEN: "x", ANTHROPIC_API_KEY: "y", OPENAI_API_KEY: "z", USER: "u", LOGNAME: "u" });
+  assert.deepEqual(env, { HOME: "/h", PATH: "/p", CODEX_HOME: "/c", USER: "u", LOGNAME: "u" });
+});
+
+test("rpc counts maxBytes in bytes, not characters", async () => {
+  await withNode(async (bin) => {
+    const script = 'process.stdout.write("é".repeat(60) + "\\n"); setInterval(() => {}, 1000);';
+    const failure = await rpc(bin, ["-e", script], { requests: [], pick: () => undefined, maxBytes: 100, timeoutMs: 5000 }).catch((error) => error);
+    assert.equal(failure.code, "ERR_MAXBUFFER");
+  });
 });

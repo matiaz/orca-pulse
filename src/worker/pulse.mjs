@@ -10,11 +10,13 @@ import { canMerge, mergeKey, pickMerge, pickReview, scopePulls } from "./automat
 import { createScheduler } from "./scheduler.mjs";
 import { buildSnapshot, startOfDay } from "./snapshot.mjs";
 import { statusSummary } from "./status.mjs";
-import { KEPT_CODES, MAX_OFFSET, friendlyError, invalid, parseCommit, parseNone, parsePath, parseShift, parseSource, parseUrl, parseWorkspaceId } from "./validate.mjs";
+import { KEPT_CODES, MAX_OFFSET, SOURCES, friendlyError, invalid, parseCommit, parseNone, parsePath, parseShift, parseSource, parseUrl, parseWorkspaceId } from "./validate.mjs";
 
 export const DEFAULTS = {
   "claude.planLimits": true,
   "heatmap.defaultSource": "github",
+  "usage.claude": true,
+  "usage.codex": true,
   "notifications.prs": true,
   "git.aiMessages": true,
   "claude.configDir": "",
@@ -88,7 +90,7 @@ export function createPulse(orca, deps) {
   const setting = (key) => settings.get(key);
   const choice = (key) => (CHOICES[key].includes(setting(key)) ? setting(key) : DEFAULTS[key]);
   const flag = (key) => (typeof setting(key) === "boolean" ? setting(key) : DEFAULTS[key]);
-  const { pulls, github, claude, limits, git, merge } = deps.createSources(setting);
+  const { pulls, github, claude, limits, codex, codexLimits, git, merge } = deps.createSources(setting);
 
   const log = (message) => {
     try {
@@ -132,12 +134,34 @@ export function createPulse(orca, deps) {
       stored = deps.readJson("view.json", null);
     } catch {}
     return {
-      source: stored?.source === "github" || stored?.source === "claude" ? stored.source : null,
+      source: SOURCES.includes(stored?.source) ? stored.source : null,
       offset: Number.isInteger(stored?.offset) && stored.offset >= 0 && stored.offset <= MAX_OFFSET ? stored.offset : 0,
     };
   }
   const view = loadView();
-  const currentSource = () => view.source ?? (setting("heatmap.defaultSource") === "claude" ? "claude" : "github");
+
+  function sourceSnapshots() {
+    return {
+      github: github.snapshot(),
+      claude: claude.snapshot(),
+      limits: limits.snapshot(),
+      codex: codex.snapshot(),
+      codexLimits: codexLimits.snapshot(),
+    };
+  }
+
+  function usageTabs(sources) {
+    const hasDays = (source) => Object.keys(source?.days ?? {}).length > 0;
+    const tabs = ["github"];
+    if (flag("usage.claude") && (hasDays(sources.claude) || sources.limits.fiveHour || sources.limits.sevenDay)) tabs.push("claude");
+    if (flag("usage.codex") && (hasDays(sources.codex) || sources.codexLimits.available)) tabs.push("codex");
+    return tabs;
+  }
+
+  function currentSource(tabs = usageTabs(sourceSnapshots())) {
+    const wanted = view.source ?? setting("heatmap.defaultSource");
+    return tabs.includes(wanted) ? wanted : "github";
+  }
 
   function persistView() {
     try {
@@ -205,11 +229,11 @@ export function createPulse(orca, deps) {
   }
 
   function currentSnapshot() {
+    const sources = sourceSnapshots();
+    const tabs = usageTabs(sources);
     return buildSnapshot({
-      view: { source: currentSource(), offset: view.offset },
-      github: github.snapshot(),
-      claude: claude.snapshot(),
-      limits: limits.snapshot(),
+      view: { source: currentSource(tabs), offset: view.offset, tabs },
+      ...sources,
       pulls: pullsView(),
       git: git.snapshot(),
       focus: focusView(),
@@ -362,6 +386,16 @@ export function createPulse(orca, deps) {
     emit();
   }
 
+  async function syncCodex(force = false) {
+    await codex.sync(force);
+    emit();
+  }
+
+  async function syncCodexLimits(force = false) {
+    await codexLimits.sync(force);
+    emit();
+  }
+
   async function syncGit(force = false) {
     await git.sync(force);
     emit();
@@ -378,8 +412,10 @@ export function createPulse(orca, deps) {
       { name: "git", everyMs: 2000, when: gitWanted, run: () => syncGit(false) },
       { name: "pulls", run: () => syncPulls(false) },
       { name: "github", run: () => syncGithub(false) },
-      { name: "claude", run: () => syncClaude(false) },
+      { name: "claude", when: () => flag("usage.claude"), run: () => syncClaude(false) },
       { name: "limits", run: () => syncLimits(false) },
+      { name: "codex", when: () => flag("usage.codex"), run: () => syncCodex(false) },
+      { name: "codexLimits", run: () => syncCodexLimits(false) },
     ],
   });
 
@@ -387,7 +423,9 @@ export function createPulse(orca, deps) {
     if (now() - lastForceAt < REFRESH_COOLDOWN_MS) return;
     lastForceAt = now();
     await refreshSettings(true);
-    const jobs = [() => syncPulls(true), () => syncGithub(true), () => syncClaude(true), () => syncLimits(true), () => syncGit(true)];
+    const jobs = [() => syncPulls(true), () => syncGithub(true), () => syncLimits(true), () => syncCodexLimits(true), () => syncGit(true)];
+    if (flag("usage.claude")) jobs.push(() => syncClaude(true));
+    if (flag("usage.codex")) jobs.push(() => syncCodex(true));
     const results = await Promise.allSettled(jobs.map((job) => Promise.resolve().then(job)));
     for (const result of results) if (result.status === "rejected") logError("refresh", result.reason);
     emit();

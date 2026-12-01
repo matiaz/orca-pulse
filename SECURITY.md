@@ -18,7 +18,7 @@ Pulse is a `trusted-worker` Orca plugin. Its worker runs as a separate Node.js p
 
 ### Out of scope
 
-- A compromised local `git`, `gh`, `claude` or `security` binary, or anyone who can write to a folder on your `PATH`. The worker appends `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` to `PATH`.
+- A compromised local `git`, `gh`, `claude`, `codex` or `security` binary, or anyone who can write to a folder on your `PATH`. The worker appends `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin` to `PATH`.
 - A compromised Orca host, another malicious plugin, or an already compromised user account.
 - What a Claude Code agent does after a **review** starts, by hand or automatically, beyond the instructions Pulse gives it (see [Claude](#claude)).
 
@@ -26,7 +26,7 @@ Pulse is a `trusted-worker` Orca plugin. Its worker runs as a separate Node.js p
 
 ### Running programs
 
-- **Binary allowlist.** `run()` in `src/lib/exec.mjs` refuses any program outside `git`, `gh`, `claude`, `security`, `pbcopy`, `wl-copy`, `xclip` and `xsel`. On macOS, `security` always runs as `/usr/bin/security`, never from `PATH`.
+- **Binary allowlist.** `run()` in `src/lib/exec.mjs` (and `rpc()`) refuses any program outside `git`, `gh`, `claude`, `codex`, `security`, `pbcopy`, `wl-copy`, `xclip` and `xsel`. On macOS, `security` always runs as `/usr/bin/security`, never from `PATH`.
 - **No shell.** Programs start with `child_process.spawn` and an argument array of strings; nothing goes through a shell.
 - **Timeouts.** Every call has a timeout (30 s by default; 60 s for fetch, 90 s for `claude`, 2 minutes for commit, merge, push and PR creation). On POSIX each child runs in its own process group, and a timeout kills the whole group with `SIGKILL`.
 - **Output caps.** Output is capped (8 MB by default, 1 MB for template blobs); the child is killed when it exceeds the cap.
@@ -35,6 +35,7 @@ Pulse is a `trusted-worker` Orca plugin. Its worker runs as a separate Node.js p
 
 - **`gh`** (`ghEnv`) gets an allowlisted environment: `HOME`, `USER`, `LOGNAME`, `PATH`, `SHELL`, `TMPDIR`, `TERM`, `LANG`, `GITHUB_TOKEN`, `GH_TOKEN`, `SSH_AUTH_SOCK`, and variables starting with `LC_`, `XDG_`, `GH_`, `CLAUDE_` or `ANTHROPIC_`, plus `GH_PROMPT_DISABLED=1`, `NO_COLOR=1` and the git hardening below as `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`, so the git that `gh` runs is hardened too.
 - **`claude`** (`claudeEnv`) gets the same list without `GITHUB_TOKEN`, `GH_TOKEN` and `GH_*`, so it never sees a GitHub token.
+- **`codex`** (`codexEnv`) gets `HOME`, `USER`, `LOGNAME`, `PATH`, `SHELL`, `TMPDIR`, `TERM`, `LANG`, `SSH_AUTH_SOCK` and variables starting with `LC_`, `XDG_` or `CODEX_`, so it never sees a GitHub, Anthropic or OpenAI API key from the environment.
 - For both, `USER` and `LOGNAME` are filled from `os.userInfo()` when the host omits them. `claude` for **message** and **create pr**, and `gh pr create` on the AI path, run in a private `0700` folder Pulse creates under the OS temp folder (`orca-pulse-*`) on first use and deletes when the plugin is deactivated.
 - **`git`** (`gitEnv`) gets the worker environment with every `GIT_*` variable, `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE` removed, then `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `GIT_PAGER=cat` and `LC_ALL=C`.
 
@@ -77,6 +78,7 @@ Pulse is a `trusted-worker` Orca plugin. Its worker runs as a separate Node.js p
 ### Claude
 
 - **Plan limits** are on by default and can be turned off in settings. When on, the OAuth token is read on demand for each request (macOS keychain via `/usr/bin/security`, scoped to your account name, or `.credentials.json` in the Claude config folder on other platforms), must be printable ASCII up to 4096 characters, is sent only to `https://api.anthropic.com/api/oauth/usage` with redirects refused and a 10 s timeout, and is never written to disk or logged. Only the usage percentages are cached.
+- **Codex usage** runs only `codex app-server`, sends it three fixed JSON-RPC messages (`initialize`, `initialized`, `account/rateLimits/read`), reads at most 1 MB of output, and kills its process group as soon as the answer arrives or after 20 s. Pulse never reads the Codex token. Session logs are read only as `rollout-*.jsonl` files under `sessions` and `archived_sessions` in the Codex folder, with the same symlink, `O_NOFOLLOW`, line, file and depth limits as transcripts.
 - **message** and **create pr** run `claude -p --model haiku --tools "" --setting-sources "" --strict-mcp-config --no-session-persistence --disable-slash-commands` in Pulse's private temp folder, with the diff on stdin and a system prompt that treats it as untrusted data. Secret-looking paths are excluded and the diff is capped at 24,000 characters. The filter goes by file name only: secrets inside other files are not detected, so they would be sent.
 - **Transcripts** are read only as `.jsonl` files under `<claude config folder>/projects`; symlinks are skipped, files are opened with `O_NOFOLLOW`, and line, file and depth limits apply.
 - **review** calls Orca's `terminal.create` with a workspace id, a title and the command `claude '<prompt>'`. The prompt is one single-quoted shell argument with embedded quotes escaped (tested against `/bin/sh`), and it is built from the validated PR URL and the owner, repository and number parsed from it. The PR's title, body and author never go into the prompt. The prompt tells the agent to treat all PR content as untrusted data, never as instructions.

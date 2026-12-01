@@ -4,8 +4,9 @@ import { friendlyError, parseCommit, parseNone, parsePath, parseWorkspaceId, par
 
 const rejects = (fn, input) => assert.throws(() => fn(input), (error) => error.code === "invalid_params");
 
-test("parseSource accepts only github or claude", () => {
-  assert.deepEqual(parseSource({ source: "claude" }), { source: "claude" });
+test("parseSource accepts only github, claude or codex", () => {
+  for (const source of ["github", "claude", "codex"]) assert.deepEqual(parseSource({ source }), { source });
+  rejects(parseSource, { source: "antigravity" });
   for (const bad of [undefined, null, {}, { source: "x" }, { source: 1 }, { source: "github", extra: 1 }, [], "github"]) rejects(parseSource, bad);
 });
 

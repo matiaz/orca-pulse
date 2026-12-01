@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildSnapshot, limitsView, trimDays } from "../src/worker/snapshot.mjs";
+import { buildSnapshot, limitsView, trimDays, usageView } from "../src/worker/snapshot.mjs";
 
 const NOW = new Date(2026, 10, 10, 12).getTime();
 const day = (back) => {
@@ -60,11 +60,38 @@ test("snapshot stays under the byte limit", () => {
   assert.ok(JSON.stringify(snapshot).length <= 200 * 1024);
 });
 
-test("limitsView adds reset labels only when enabled", () => {
+test("limitsView turns Claude limits into labeled windows with reset labels only when enabled", () => {
   assert.deepEqual(limitsView({ enabled: false }, NOW), { enabled: false });
-  const view = limitsView({ enabled: true, fiveHour: { pct: 50, resetsAt: new Date(NOW + 90 * 60000).toISOString() }, sevenDay: null }, NOW);
-  assert.equal(view.fiveHour.resetLabel, "resets in 1h 30m");
-  assert.equal(view.sevenDay, null);
+  const resetsAt = new Date(NOW + 90 * 60000).toISOString();
+  const view = limitsView({ enabled: true, fiveHour: { pct: 50, resetsAt }, sevenDay: null, error: "e", hint: null }, NOW);
+  assert.deepEqual(view, {
+    enabled: true,
+    windows: [{ label: "Current session (5 hours)", pct: 50, resetsAt, resetLabel: "resets in 1h 30m" }],
+    updatedAt: null,
+    backoffUntil: null,
+    error: "e",
+    hint: null,
+  });
+  assert.equal(limitsView({ enabled: true, fiveHour: { pct: 1 }, sevenDay: { pct: 2 } }, NOW).windows[1].label, "Current week (7 days)");
+});
+
+test("usageView keeps window labels and adds reset labels only when enabled", () => {
+  assert.deepEqual(usageView({ enabled: false }, NOW), { enabled: false });
+  assert.deepEqual(usageView(undefined, NOW), { enabled: false });
+  const resetsAt = new Date(NOW + 30 * 60000).toISOString();
+  const view = usageView({ enabled: true, available: true, windows: [{ label: "Gemini 3 Flash", pct: 20, resetsAt }], updatedAt: "u", backoffUntil: null, error: null, hint: "h" }, NOW);
+  assert.deepEqual(view, { enabled: true, windows: [{ label: "Gemini 3 Flash", pct: 20, resetsAt, resetLabel: "resets in 30m" }], updatedAt: "u", backoffUntil: null, error: null, hint: "h" });
+});
+
+test("snapshot carries tabs, trimmed Codex days and usage for every tool", () => {
+  const days = { [day(0)]: [10, 1], [day(900)]: [5, 1] };
+  const snapshot = buildSnapshot(input({ view: { source: "codex", offset: 0, tabs: ["github", "codex"] }, codex: { days, updatedAt: "2026-11-10T11:30:00.000Z" }, codexLimits: { enabled: true, windows: [] } }));
+  assert.deepEqual(snapshot.heatmap.tabs, ["github", "codex"]);
+  assert.deepEqual(Object.keys(snapshot.heatmap.codex.days), [day(0)]);
+  assert.deepEqual(Object.keys(snapshot.usage).sort(), ["claude", "codex"]);
+  assert.equal(snapshot.usage.codex.enabled, true);
+  assert.equal(snapshot.updatedAt, "2026-11-10T11:30:00.000Z");
+  assert.deepEqual(buildSnapshot(input()).heatmap.tabs, ["github"]);
 });
 
 test("trimDays ignores bad containers", () => {

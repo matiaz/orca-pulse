@@ -10,6 +10,7 @@ const CELL = 10;
 const GAP = 2;
 const LABEL_WIDTH = 24;
 const SHIFT_WEEKS = 4;
+const TAB_LABELS = { github: "GitHub", claude: "Claude", codex: "Codex" };
 const MAX_PRS = 100;
 const FLASH_MS = 4000;
 const CONFIRM_MS = 3000;
@@ -191,8 +192,16 @@ function mondayOf(date) {
   return addDays(date, -((date.getDay() + 6) % 7));
 }
 
+function compact(value) {
+  if (value >= 1e9) return `${(value / 1e9).toFixed(1)}B`;
+  if (value >= 1e6) return `${(value / 1e6).toFixed(1)}M`;
+  if (value >= 1e3) return `${(value / 1e3).toFixed(1)}K`;
+  return String(Math.round(value));
+}
+
 function formatValue(source, value) {
   if (source === "claude") return `$${value.toFixed(2)}`;
+  if (source === "codex") return `${compact(value)} ${value === 1 ? "token" : "tokens"}`;
   return `${value} ${value === 1 ? "contribution" : "contributions"}`;
 }
 
@@ -289,10 +298,10 @@ function limitRow(label, window) {
 
 function limitsBlock(limits) {
   const block = h("div", "limits");
-  if (limits.fiveHour) block.append(limitRow("Current session (5 hours)", limits.fiveHour));
-  if (limits.sevenDay) block.append(limitRow("Current week (7 days)", limits.sevenDay));
-  if (!limits.fiveHour && !limits.sevenDay) block.append(noteLine(limits.error ? "Plan usage unavailable" : "Loading plan usage…"));
-  if (limits.error && (limits.fiveHour || limits.sevenDay)) block.append(noteLine(limits.error, "warn"));
+  const windows = Array.isArray(limits.windows) ? limits.windows : [];
+  for (const window of windows) block.append(limitRow(window.label, window));
+  if (!windows.length) block.append(noteLine(limits.error ? "Plan usage unavailable" : "Loading plan usage…"));
+  if (limits.error && windows.length) block.append(noteLine(limits.error, "warn"));
   if (limits.hint) block.append(noteLine(limits.hint));
   if (limits.backoffUntil) {
     const until = new Date(limits.backoffUntil);
@@ -303,7 +312,9 @@ function limitsBlock(limits) {
 
 function buildActivity() {
   const heatmap = snapshot.heatmap;
-  const source = heatmap.source === "claude" ? "claude" : "github";
+  const tabs = (Array.isArray(heatmap.tabs) ? heatmap.tabs : ["github"]).filter((id) => TAB_LABELS[id]);
+  const source = tabs.includes(heatmap.source) ? heatmap.source : "github";
+  const usage = snapshot.usage?.[source];
   const data = heatmap[source] ?? { days: {} };
   const offset = Number.isInteger(heatmap.offset) ? heatmap.offset : 0;
   const status = data.error ?? ago(data.updatedAt) ?? "loading…";
@@ -311,17 +322,15 @@ function buildActivity() {
 
   const controls = h("div", "row split");
   const seg = h("div", "seg");
-  seg.append(
-    button("GitHub", () => switchSource("github"), { pressed: source === "github" }),
-    button("Claude", () => switchSource("claude"), { pressed: source === "claude" }),
-  );
+  for (const id of tabs) seg.append(button(TAB_LABELS[id], () => switchSource(id), { pressed: source === id }));
+  if (tabs.length > 1) controls.append(seg);
   const nav = h("div", "row");
   nav.append(
     button("‹", () => shiftWeeks(SHIFT_WEEKS), { aria: `Back ${SHIFT_WEEKS} weeks`, title: `Back ${SHIFT_WEEKS} weeks` }),
     button("today", () => shiftWeeks(0), { disabled: offset === 0 }),
     button("›", () => shiftWeeks(-SHIFT_WEEKS), { aria: `Forward ${SHIFT_WEEKS} weeks`, title: `Forward ${SHIFT_WEEKS} weeks`, disabled: offset === 0 }),
   );
-  controls.append(seg, nav);
+  controls.append(nav);
   body.append(controls);
 
   const weeks = weeksFit();
@@ -383,7 +392,7 @@ function buildActivity() {
   body.append(map);
 
   const foot = h("div", "row split");
-  foot.append(h("span", "", source === "claude" ? `$${total.toFixed(2)}` : `${total} ${total === 1 ? "contribution" : "contributions"}`));
+  foot.append(h("span", "", formatValue(source, total)));
   const legend = h("span", "legend");
   legend.setAttribute("aria-hidden", "true");
   legend.append("less");
@@ -393,7 +402,7 @@ function buildActivity() {
   body.append(foot);
 
   if (data.hint) body.append(noteLine(data.hint));
-  if (snapshot.limits?.enabled) body.append(limitsBlock(snapshot.limits));
+  if (usage?.enabled) body.append(limitsBlock(usage));
   const note = flashLine("activity");
   if (note) body.append(note);
   return section;
@@ -684,7 +693,7 @@ async function gitRun(key, work, markBusy = true) {
 
 function sectionKey(id) {
   const base = [ui.collapsed[id] === true, ui.order.indexOf(id), Math.floor(Date.now() / 60000)];
-  if (id === "activity") return JSON.stringify([...base, snapshot.heatmap, snapshot.limits, flashes.activity?.text, weeksFit()]);
+  if (id === "activity") return JSON.stringify([...base, snapshot.heatmap, snapshot.usage, flashes.activity?.text, weeksFit()]);
   if (id === "pulls") return JSON.stringify([...base, snapshot.pulls, flashes.pulls?.text, confirmUrl]);
   return JSON.stringify([...base, snapshot.git, snapshot.focus, flashes.git?.text, localBusy]);
 }

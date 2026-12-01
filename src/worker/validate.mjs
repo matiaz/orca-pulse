@@ -32,9 +32,11 @@ export function parseNone(input) {
   return {};
 }
 
+export const SOURCES = ["github", "claude", "codex"];
+
 export function parseSource(input) {
   const { source } = fields(input, ["source"]);
-  if (source !== "github" && source !== "claude") throw invalid("source must be github or claude");
+  if (!SOURCES.includes(source)) throw invalid("source must be github, claude or codex");
   return { source };
 }
 
