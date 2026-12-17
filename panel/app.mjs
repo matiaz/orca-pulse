@@ -2,8 +2,8 @@ const api = globalThis.orca;
 const root = document.getElementById("root");
 
 const STORE_KEY = "pulse.ui.v1";
-const IDS = ["activity", "pulls", "git"];
-const TITLES = { activity: "Activity", pulls: "Pull requests", git: "Git" };
+const IDS = ["activity", "pulls", "worktrees", "git"];
+const TITLES = { activity: "Activity", pulls: "Pull requests", worktrees: "Worktrees", git: "Git" };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const CELL = 10;
@@ -14,6 +14,7 @@ const TAB_LABELS = { github: "GitHub", claude: "Claude", codex: "Codex" };
 const MAX_PRS = 100;
 const FLASH_MS = 4000;
 const CONFIRM_MS = 3000;
+const DELETE_CONFIRM_MS = 5000;
 const SEVERITY = {
   merge: "ok",
   "ci failed": "bad",
@@ -31,11 +32,22 @@ const MARKS = { staged: "●", partial: "◐", unstaged: "○" };
 const MARK_LABELS = { staged: "staged", partial: "partly staged", unstaged: "not staged" };
 const COMMIT_CHECKS = { passed: "✓ checks passed", running: "● checks running", failed: "✗ checks failed" };
 
+function mergeOrder(stored) {
+  const known = stored.filter((id, index) => IDS.includes(id) && stored.indexOf(id) === index);
+  if (!known.length) return [...IDS];
+  for (const id of IDS) {
+    if (known.includes(id)) continue;
+    const before = IDS.slice(0, IDS.indexOf(id)).reverse().find((prev) => known.includes(prev));
+    known.splice(before ? known.indexOf(before) + 1 : 0, 0, id);
+  }
+  return known;
+}
+
 function loadUi() {
   const ui = { order: [...IDS], collapsed: {} };
   try {
     const stored = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (Array.isArray(stored?.order) && stored.order.length === IDS.length && IDS.every((id) => stored.order.includes(id))) ui.order = stored.order;
+    if (Array.isArray(stored?.order)) ui.order = mergeOrder(stored.order);
     if (stored?.collapsed && typeof stored.collapsed === "object") {
       for (const id of IDS) ui.collapsed[id] = stored.collapsed[id] === true;
     }
@@ -116,7 +128,10 @@ let confirmTimer = null;
 let draft = "";
 let draftEl = null;
 let framePending = false;
-const flashes = { activity: null, pulls: null, git: null };
+let confirmTree = null;
+let confirmTreeTimer = null;
+let removingTree = null;
+const flashes = { activity: null, pulls: null, worktrees: null, git: null };
 const nodes = new Map();
 const keys = new Map();
 
@@ -296,10 +311,34 @@ function limitRow(label, window) {
   return row;
 }
 
+const PACE_STATUSES = new Set(["over", "on", "under"]);
+
+function paceRow(window) {
+  const pace = window.pace;
+  const projected = Math.max(0, Math.round(pace.projected));
+  const row = h("div", `limit pace ${pace.status}`);
+  row.title = `${Math.round(window.pct)}% used with ${pace.elapsed}% of the window gone. At this rate you reach ~${projected}% by the reset.`;
+  const track = h("div", "track");
+  track.setAttribute("role", "progressbar");
+  track.setAttribute("aria-label", `${pace.label}: ${pace.text}`);
+  track.setAttribute("aria-valuemin", "0");
+  track.setAttribute("aria-valuemax", "100");
+  track.setAttribute("aria-valuenow", String(Math.min(100, projected)));
+  const fill = h("div", "fill");
+  fill.style.width = `${Math.min(100, projected)}%`;
+  track.append(fill);
+  row.append(h("span", "label", pace.label), h("span", "reset", pace.text), track, h("span", "pct", `~${projected}%`));
+  return row;
+}
+
 function limitsBlock(limits) {
   const block = h("div", "limits");
   const windows = Array.isArray(limits.windows) ? limits.windows : [];
   for (const window of windows) block.append(limitRow(window.label, window));
+  for (const window of windows) {
+    const expired = window.resetsAt && Date.parse(window.resetsAt) <= Date.now();
+    if (!expired && PACE_STATUSES.has(window.pace?.status) && Number.isFinite(window.pace.projected)) block.append(paceRow(window));
+  }
   if (!windows.length) block.append(noteLine(limits.error ? "Plan usage unavailable" : "Loading plan usage…"));
   if (limits.error && windows.length) block.append(noteLine(limits.error, "warn"));
   if (limits.hint) block.append(noteLine(limits.hint));
@@ -506,6 +545,127 @@ async function reviewPull(item) {
   }
 }
 
+const NO_WORKTREES = { visible: false, repo: null, items: [], more: 0, busy: null, error: null };
+
+function since(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+  const minutes = Math.floor((Date.now() - ms) / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h ago`;
+  if (minutes < 60 * 24 * 60) return `${Math.floor(minutes / 1440)}d ago`;
+  const date = new Date(ms);
+  return `${MONTHS[date.getMonth()]} ${date.getDate()}, ${date.getFullYear()}`;
+}
+
+function exact(ms) {
+  return typeof ms === "number" && Number.isFinite(ms) ? new Date(ms).toLocaleString() : "";
+}
+
+function needsForce(item) {
+  return !item.prunable && item.changed !== 0;
+}
+
+function buildWorktrees() {
+  const trees = snapshot.worktrees ?? NO_WORKTREES;
+  const items = Array.isArray(trees.items) ? trees.items : [];
+  const count = items.length + (trees.more ?? 0);
+  const status = trees.error ?? (trees.visible ? [trees.repo, items.length ? `${count} worktree${count === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ") : "no repo");
+  const { section, body } = shell("worktrees", status || "loading…", trees.error ? "error" : "");
+  if (!trees.visible) {
+    body.append(noteLine("Focus a workspace with a git repository to see its worktrees."));
+  } else if (!items.length) {
+    if (!trees.error) body.append(noteLine("loading…"));
+  } else {
+    const list = h("ul", "prs");
+    list.style.listStyle = "none";
+    for (const item of items) list.append(worktreeRow(item, trees.busy));
+    body.append(list);
+    if (trees.more) body.append(noteLine(`+${trees.more} more`));
+    if (items.length === 1) body.append(noteLine("No other worktrees for this repository."));
+  }
+  const note = flashLine("worktrees");
+  if (note) body.append(note);
+  return section;
+}
+
+function worktreeBadges(item) {
+  const badges = [];
+  if (item.main) badges.push(["main", "info"]);
+  if (item.current) badges.push(["you are here", "ok"]);
+  if (item.locked) badges.push(["locked", "muted"]);
+  if (item.prunable) badges.push(["folder missing", "bad"]);
+  else if (item.changed > 0) badges.push([`${item.changed} change${item.changed === 1 ? "" : "s"}`, "warn"]);
+  else if (item.changed === null) badges.push(["changes unknown", "muted"]);
+  return badges;
+}
+
+function worktreeRow(item, busy) {
+  const row = h("li", "pr");
+  const main = h("div", "pr-main wt-main");
+  main.title = item.path;
+  const top = h("span", "pr-top");
+  for (const [label, tone] of worktreeBadges(item)) top.append(h("span", `badge sev-${tone}`, label));
+  top.append(h("span", "pr-ref", item.name));
+  if (item.head) top.append(h("span", "pr-author", item.head));
+  main.append(top, h("span", "pr-title", item.branch ?? "detached HEAD"));
+  const created = since(item.createdAt);
+  const modified = since(item.modifiedAt);
+  const meta = h("span", "wt-meta", [created ? `created ${created}` : "created: unknown", modified ? `modified ${modified}` : "modified: unknown"].join(" · "));
+  meta.title = [item.createdAt ? `Created ${exact(item.createdAt)}` : null, item.modifiedAt ? `Last modified ${exact(item.modifiedAt)}` : null].filter(Boolean).join("\n");
+  main.append(meta);
+  row.append(main);
+  if (item.main || item.current || item.locked) return row;
+  const actions = h("div", "pr-actions");
+  const confirming = confirmTree?.path === item.path;
+  const label = confirming ? (confirmTree.force ? "Discard changes?" : "Delete?") : "delete";
+  const disabled = Boolean(busy || removingTree);
+  actions.append(
+    button(removingTree === item.path ? "deleting…" : label, () => removeWorktree(item), {
+      className: confirming ? "danger" : "",
+      aria: confirming ? `Confirm deleting worktree ${item.name}` : `Delete worktree ${item.name}`,
+      title: confirming ? "Click again to delete. The branch is kept." : "Delete this worktree folder. The branch is kept.",
+      disabled,
+    }),
+  );
+  row.append(actions);
+  return row;
+}
+
+function askTree(path, force) {
+  confirmTree = { path, force };
+  clearTimeout(confirmTreeTimer);
+  confirmTreeTimer = setTimeout(() => {
+    confirmTree = null;
+    schedule();
+  }, DELETE_CONFIRM_MS);
+  schedule();
+}
+
+async function removeWorktree(item) {
+  if (removingTree) return;
+  if (confirmTree?.path !== item.path) {
+    askTree(item.path, needsForce(item));
+    return;
+  }
+  const force = confirmTree.force;
+  clearTimeout(confirmTreeTimer);
+  confirmTree = null;
+  removingTree = item.path;
+  schedule();
+  try {
+    await request("worktrees.remove", { path: item.path, force }, 70000);
+    flash("worktrees", `Removed ${item.name}. Its branch is kept.`, "ok");
+  } catch (error) {
+    if (error?.code === "dirty" || /uncommitted changes/.test(error?.message ?? "")) askTree(item.path, true);
+    flash("worktrees", errorText(error));
+  } finally {
+    removingTree = null;
+    schedule();
+    reload().catch(() => {});
+  }
+}
+
 function gitStatus(git) {
   if (git.error) return { text: git.error, tone: "error" };
   if (!git.visible) return { text: "no repo", tone: "" };
@@ -695,10 +855,11 @@ function sectionKey(id) {
   const base = [ui.collapsed[id] === true, ui.order.indexOf(id), Math.floor(Date.now() / 60000)];
   if (id === "activity") return JSON.stringify([...base, snapshot.heatmap, snapshot.usage, flashes.activity?.text, weeksFit()]);
   if (id === "pulls") return JSON.stringify([...base, snapshot.pulls, flashes.pulls?.text, confirmUrl]);
+  if (id === "worktrees") return JSON.stringify([...base, snapshot.worktrees, flashes.worktrees?.text, confirmTree, removingTree]);
   return JSON.stringify([...base, snapshot.git, snapshot.focus, flashes.git?.text, localBusy]);
 }
 
-const BUILDERS = { activity: buildActivity, pulls: buildPulls, git: buildGit };
+const BUILDERS = { activity: buildActivity, pulls: buildPulls, worktrees: buildWorktrees, git: buildGit };
 
 function render() {
   hideTip();

@@ -8,11 +8,13 @@ export function usageWindow(entry) {
   const label = clean(entry.label, 60);
   if (!label) return null;
   const parsed = typeof entry.resetsAt === "string" ? new Date(entry.resetsAt) : null;
-  return {
+  const window = {
     label,
     pct: Math.min(100, Math.max(0, entry.pct)),
     resetsAt: parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : null,
   };
+  if (Number.isFinite(entry.windowMins) && entry.windowMins > 0) window.windowMins = entry.windowMins;
+  return window;
 }
 
 const windowsOf = (list) => (Array.isArray(list) ? list.map(usageWindow).filter(Boolean).slice(0, MAX_WINDOWS) : []);

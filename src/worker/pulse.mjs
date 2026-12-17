@@ -10,13 +10,14 @@ import { canMerge, mergeKey, pickMerge, pickReview, scopePulls } from "./automat
 import { createScheduler } from "./scheduler.mjs";
 import { buildSnapshot, startOfDay } from "./snapshot.mjs";
 import { statusSummary } from "./status.mjs";
-import { KEPT_CODES, MAX_OFFSET, SOURCES, friendlyError, invalid, parseCommit, parseNone, parsePath, parseShift, parseSource, parseUrl, parseWorkspaceId } from "./validate.mjs";
+import { KEPT_CODES, MAX_OFFSET, SOURCES, friendlyError, invalid, parseCommit, parseNone, parsePath, parseShift, parseSource, parseUrl, parseWorkspaceId, parseWorktree } from "./validate.mjs";
 
 export const DEFAULTS = {
   "claude.planLimits": true,
   "heatmap.defaultSource": "github",
   "usage.claude": true,
   "usage.codex": true,
+  "usage.pace": true,
   "notifications.prs": true,
   "git.aiMessages": true,
   "claude.configDir": "",
@@ -90,7 +91,7 @@ export function createPulse(orca, deps) {
   const setting = (key) => settings.get(key);
   const choice = (key) => (CHOICES[key].includes(setting(key)) ? setting(key) : DEFAULTS[key]);
   const flag = (key) => (typeof setting(key) === "boolean" ? setting(key) : DEFAULTS[key]);
-  const { pulls, github, claude, limits, codex, codexLimits, git, merge } = deps.createSources(setting);
+  const { pulls, github, claude, limits, codex, codexLimits, git, worktrees, merge } = deps.createSources(setting);
 
   const log = (message) => {
     try {
@@ -235,9 +236,11 @@ export function createPulse(orca, deps) {
       view: { source: currentSource(tabs), offset: view.offset, tabs },
       ...sources,
       pulls: pullsView(),
+      worktrees: worktrees.snapshot(),
       git: git.snapshot(),
       focus: focusView(),
       now: now(),
+      pace: flag("usage.pace"),
     });
   }
 
@@ -398,6 +401,13 @@ export function createPulse(orca, deps) {
 
   async function syncGit(force = false) {
     await git.sync(force);
+    worktrees.setRepo(git.repoPath());
+    emit();
+  }
+
+  async function syncWorktrees(force = false) {
+    worktrees.setRepo(git.repoPath());
+    await worktrees.sync(force);
     emit();
   }
 
@@ -410,6 +420,7 @@ export function createPulse(orca, deps) {
     onError: logError,
     tasks: [
       { name: "git", everyMs: 2000, when: gitWanted, run: () => syncGit(false) },
+      { name: "worktrees", everyMs: 2000, when: gitWanted, run: () => syncWorktrees(false) },
       { name: "pulls", run: () => syncPulls(false) },
       { name: "github", run: () => syncGithub(false) },
       { name: "claude", when: () => flag("usage.claude"), run: () => syncClaude(false) },
@@ -423,7 +434,7 @@ export function createPulse(orca, deps) {
     if (now() - lastForceAt < REFRESH_COOLDOWN_MS) return;
     lastForceAt = now();
     await refreshSettings(true);
-    const jobs = [() => syncPulls(true), () => syncGithub(true), () => syncLimits(true), () => syncCodexLimits(true), () => syncGit(true)];
+    const jobs = [() => syncPulls(true), () => syncGithub(true), () => syncLimits(true), () => syncCodexLimits(true), () => syncGit(true).then(() => syncWorktrees(true))];
     if (flag("usage.claude")) jobs.push(() => syncClaude(true));
     if (flag("usage.codex")) jobs.push(() => syncCodex(true));
     const results = await Promise.allSettled(jobs.map((job) => Promise.resolve().then(job)));
@@ -489,7 +500,8 @@ export function createPulse(orca, deps) {
       background("workspaces", async () => {
         await loadWorkspaces();
         await refreshRemotes(false);
-        await git.sync(true);
+        await syncGit(true);
+        await syncWorktrees(true);
       });
     }, LIST_DEBOUNCE_MS);
     listTimer?.unref?.();
@@ -582,6 +594,13 @@ export function createPulse(orca, deps) {
       const result = await git.openPrUrl();
       if (!isGithubUrl(result?.url)) throw invalid("invalid pull request url");
       return { url: result.url };
+    });
+    handle("worktrees.remove", parseWorktree, async ({ path, force }) => {
+      try {
+        return await worktrees.remove(path, { force });
+      } finally {
+        emit();
+      }
     });
     handle("refresh", parseNone, async () => {
       await forceAll();

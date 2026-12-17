@@ -66,7 +66,7 @@ test("limitsView turns Claude limits into labeled windows with reset labels only
   const view = limitsView({ enabled: true, fiveHour: { pct: 50, resetsAt }, sevenDay: null, error: "e", hint: null }, NOW);
   assert.deepEqual(view, {
     enabled: true,
-    windows: [{ label: "Current session (5 hours)", pct: 50, resetsAt, resetLabel: "resets in 1h 30m" }],
+    windows: [{ label: "Current session (5 hours)", pct: 50, resetsAt, resetLabel: "resets in 1h 30m", pace: { label: "Session pace", status: "under", projected: 71, elapsed: 70, text: "speed up · ~29% unused" } }],
     updatedAt: null,
     backoffUntil: null,
     error: "e",
@@ -80,7 +80,10 @@ test("usageView keeps window labels and adds reset labels only when enabled", ()
   assert.deepEqual(usageView(undefined, NOW), { enabled: false });
   const resetsAt = new Date(NOW + 30 * 60000).toISOString();
   const view = usageView({ enabled: true, available: true, windows: [{ label: "Gemini 3 Flash", pct: 20, resetsAt }], updatedAt: "u", backoffUntil: null, error: null, hint: "h" }, NOW);
-  assert.deepEqual(view, { enabled: true, windows: [{ label: "Gemini 3 Flash", pct: 20, resetsAt, resetLabel: "resets in 30m" }], updatedAt: "u", backoffUntil: null, error: null, hint: "h" });
+  assert.deepEqual(view, { enabled: true, windows: [{ label: "Gemini 3 Flash", pct: 20, resetsAt, resetLabel: "resets in 30m", pace: null }], updatedAt: "u", backoffUntil: null, error: null, hint: "h" });
+  const week = usageView({ enabled: true, windows: [{ label: "Current week (7 days)", pct: 90, windowMins: 10080, resetsAt }] }, NOW);
+  assert.equal(week.windows[0].pace.label, "Week pace");
+  assert.equal(week.windows[0].pace.status, "on");
 });
 
 test("snapshot carries tabs, trimmed Codex days and usage for every tool", () => {
@@ -102,4 +105,23 @@ test("focus passes through and defaults to unresolved", () => {
   assert.deepEqual(buildSnapshot(input()).focus, { via: null, workspaceId: null, candidates: [] });
   const focus = { via: "terminal", workspaceId: "w1", candidates: [] };
   assert.deepEqual(buildSnapshot(input({ focus })).focus, focus);
+});
+
+test("worktrees pass through and default to an empty hidden list", () => {
+  const worktrees = { visible: true, repo: "b", items: [{ path: "/w/x", name: "x", branch: "x", head: "abc1234", main: false, current: false, locked: false, prunable: false, changed: 0, createdAt: 1, modifiedAt: 2 }], more: 0, busy: null, error: null, updatedAt: null };
+  assert.deepEqual(buildSnapshot(input({ worktrees })).worktrees, worktrees);
+  assert.deepEqual(buildSnapshot(input()).worktrees, { visible: false, repo: null, items: [], more: 0, busy: null, error: null, updatedAt: null });
+});
+
+test("the pace setting removes pace from every usage window", () => {
+  const resetsAt = new Date(NOW + 90 * 60000).toISOString();
+  const limits = { enabled: true, fiveHour: { pct: 50, resetsAt }, sevenDay: null };
+  const codexLimits = { enabled: true, windows: [{ label: "Current week (7 days)", pct: 50, windowMins: 10080, resetsAt }] };
+  const on = buildSnapshot(input({ limits, codexLimits }));
+  assert.equal(on.usage.claude.windows[0].pace.label, "Session pace");
+  assert.equal(on.usage.codex.windows[0].pace.label, "Week pace");
+  const off = buildSnapshot(input({ limits, codexLimits, pace: false }));
+  assert.equal(off.usage.claude.windows[0].pace, null);
+  assert.equal(off.usage.codex.windows[0].pace, null);
+  assert.equal(off.usage.claude.windows[0].pct, 50);
 });

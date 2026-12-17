@@ -36,8 +36,19 @@ function fakeSources(state) {
         if (state.mergeFails) throw new Error(state.mergeFails);
       },
     },
+    worktrees: {
+      setRepo: (value) => calls.push(["setRepo", value]),
+      sync: async (force) => calls.push(["worktreesSync", force]),
+      remove: async (path, options) => {
+        calls.push(["remove", path, options]);
+        if (state.removeFails) throw Object.assign(new Error(state.removeFails), { code: "dirty" });
+        return { removed: true };
+      },
+      snapshot: () => state.worktrees ?? { visible: false, repo: null, items: [], more: 0, busy: null, error: null, updatedAt: null },
+    },
     git: {
       setRoot: (value) => calls.push(["setRoot", value]),
+      repoPath: () => state.repoPath ?? null,
       sync: async () => {},
       select: async (value) => calls.push(["select", value]),
       stageAll: async () => ({}),
@@ -138,6 +149,10 @@ test("handlers reject bad input with invalid_params", async () => {
     ["git.pickWorkspace", { id: "w1", extra: 1 }],
     ["git.commit", { message: 1 }],
     ["git.stageAll", { extra: true }],
+    ["worktrees.remove", {}],
+    ["worktrees.remove", { path: 5 }],
+    ["worktrees.remove", { path: "/w", force: "yes" }],
+    ["worktrees.remove", { path: "/w", extra: 1 }],
     ["pulse.snapshot", "str"],
   ];
   for (const [name, input] of cases) {
@@ -149,7 +164,7 @@ test("handlers reject bad input with invalid_params", async () => {
 test("registers every documented handler and the refresh command", async () => {
   const h = harness();
   await h.pulse.start();
-  const names = ["pulse.snapshot", "heatmap.source", "heatmap.shift", "pulls.copy", "pulls.review", "git.select", "git.pickWorkspace", "git.stageAll", "git.message", "git.commit", "git.pull", "git.push", "git.createPr", "git.openPr", "refresh"];
+  const names = ["pulse.snapshot", "heatmap.source", "heatmap.shift", "pulls.copy", "pulls.review", "git.select", "git.pickWorkspace", "git.stageAll", "git.message", "git.commit", "git.pull", "git.push", "git.createPr", "git.openPr", "worktrees.remove", "refresh"];
   for (const name of names) assert.equal(typeof h.handlers.get(name), "function", name);
   assert.equal(await h.commands.get("pulse.refresh")(), "Pulse refreshed");
   assert.ok(h.events.has("workspace.changed") && h.events.has("workspace.created") && h.events.has("workspace.removed") && h.events.has("agent.status.changed"));
@@ -231,7 +246,7 @@ test("snapshot handler returns the full shape", async () => {
   const h = harness();
   await h.pulse.start();
   const snapshot = await h.handlers.get("pulse.snapshot")();
-  assert.deepEqual(Object.keys(snapshot).sort(), ["focus", "git", "heatmap", "pulls", "updatedAt", "usage"]);
+  assert.deepEqual(Object.keys(snapshot).sort(), ["focus", "git", "heatmap", "pulls", "updatedAt", "usage", "worktrees"]);
   assert.deepEqual(Object.keys(snapshot.heatmap).sort(), ["claude", "codex", "github", "offset", "source", "tabs"]);
   assert.deepEqual(Object.keys(snapshot.usage).sort(), ["claude", "codex"]);
   h.pulse.dispose();
@@ -836,4 +851,35 @@ test("the default source setting accepts tool tabs and falls back when hidden", 
   await hidden.pulse.start();
   assert.equal((await hidden.handlers.get("pulse.snapshot")()).heatmap.source, "github");
   hidden.pulse.dispose();
+});
+
+test("worktrees follow the git repo, reach the snapshot and remove with the panel's choice", async () => {
+  const worktrees = { visible: true, repo: "app", items: [{ path: "/w/feature", name: "feature", branch: "feature", head: "abc1234", main: false, current: false, locked: false, prunable: false, changed: 2, createdAt: 1, modifiedAt: 2 }], more: 0, busy: null, error: null, updatedAt: null };
+  const h = harness({ state: { items: [], repoPath: "/w/app", worktrees } });
+  await h.pulse.start();
+  await h.handlers.get("pulse.snapshot")();
+  await h.pulse.tick();
+  await settle();
+  assert.ok(h.sources.calls.some(([name, value]) => name === "setRepo" && value === "/w/app"));
+  assert.ok(h.sources.calls.some(([name]) => name === "worktreesSync"));
+  assert.deepEqual(h.pulse.snapshot().worktrees, worktrees);
+  assert.deepEqual(await h.handlers.get("worktrees.remove")({ path: "/w/feature" }), { removed: true });
+  assert.deepEqual(await h.handlers.get("worktrees.remove")({ path: "/w/feature", force: true }), { removed: true });
+  assert.deepEqual(h.sources.calls.filter(([name]) => name === "remove"), [["remove", "/w/feature", { force: false }], ["remove", "/w/feature", { force: true }]]);
+  h.state.removeFails = "this worktree has uncommitted changes: confirm again to discard them";
+  await assert.rejects(() => h.handlers.get("worktrees.remove")({ path: "/w/feature" }), (error) => error.code === "dirty" && /uncommitted/.test(error.message));
+  h.pulse.dispose();
+});
+
+test("the usage.pace setting turns pace off in the snapshot", async () => {
+  const resetsAt = new Date(1_000_000 + 3600 * 1000).toISOString();
+  const state = { items: [makePull()], limits: { enabled: true, fiveHour: { pct: 10, resetsAt }, sevenDay: null } };
+  const on = harness({ state });
+  await on.pulse.start();
+  assert.equal((await on.handlers.get("pulse.snapshot")()).usage.claude.windows[0].pace.label, "Session pace");
+  on.pulse.dispose();
+  const off = harness({ state, extra: { settings: { "usage.pace": false } } });
+  await off.pulse.start();
+  assert.equal((await off.handlers.get("pulse.snapshot")()).usage.claude.windows[0].pace, null);
+  off.pulse.dispose();
 });

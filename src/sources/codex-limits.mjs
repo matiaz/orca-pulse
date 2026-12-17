@@ -30,6 +30,7 @@ export function parseCodexLimits(result) {
     windows.push({
       label: windowLabel(entry.windowDurationMins),
       pct: entry.usedPercent,
+      windowMins: Number.isFinite(entry.windowDurationMins) && entry.windowDurationMins > 0 ? entry.windowDurationMins : null,
       resetsAt: Number.isFinite(entry.resetsAt) && entry.resetsAt > 0 ? new Date(entry.resetsAt * 1000).toISOString() : null,
     });
   }

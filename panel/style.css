@@ -380,6 +380,34 @@ button[aria-pressed="true"] {
   background: var(--pulse-bad);
 }
 
+.limit.pace.over .fill {
+  background: var(--pulse-bad);
+}
+
+.limit.pace.on .fill {
+  background: var(--pulse-ok);
+}
+
+.limit.pace.under .fill {
+  background: var(--pulse-warn);
+}
+
+.limit.pace.over .reset {
+  color: var(--pulse-bad);
+}
+
+.limit.pace.on .reset {
+  color: var(--pulse-ok);
+}
+
+.limit.pace.under .reset {
+  color: var(--pulse-warn);
+}
+
+.limits > .limit:not(.pace) + .limit.pace {
+  margin-top: 4px;
+}
+
 .pct {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -488,6 +516,23 @@ button[aria-pressed="true"] {
   padding: 0 6px;
   justify-content: center;
   white-space: nowrap;
+}
+
+.wt-main {
+  cursor: default;
+}
+
+.wt-meta {
+  color: var(--pulse-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.danger {
+  color: var(--pulse-bad);
+  border-color: var(--pulse-bad);
 }
 
 .badge {

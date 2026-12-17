@@ -9,12 +9,14 @@ import { createGithub } from "../src/sources/github.mjs";
 import { createLimits } from "../src/sources/limits.mjs";
 import { createMerge } from "../src/sources/merge.mjs";
 import { createPulls } from "../src/sources/pulls.mjs";
+import { createWorktrees } from "../src/sources/worktrees.mjs";
 import { createPulse } from "../src/worker/pulse.mjs";
 
 let pulse = null;
 
 function createSources(setting) {
   const getConfigDir = () => defaultConfigDir(setting("claude.configDir"));
+  const gitSource = createGit({ git, gh, claude: claudeCli, now: Date.now, aiEnabled: () => setting("git.aiMessages") !== false });
   return {
     pulls: createPulls({ gh, readJson, writeJson, now: Date.now }),
     merge: createMerge({ gh }),
@@ -31,7 +33,8 @@ function createSources(setting) {
     }),
     codex: createCodex({ readJson, writeJson, now: Date.now }),
     codexLimits: createCodexLimits({ enabled: () => setting("usage.codex") !== false, codex: codexRpc, now: Date.now, readJson, writeJson }),
-    git: createGit({ git, gh, claude: claudeCli, now: Date.now, aiEnabled: () => setting("git.aiMessages") !== false }),
+    git: gitSource,
+    worktrees: createWorktrees({ git, inspect: (cwd) => gitSource.inspect(cwd), now: Date.now }),
   };
 }
 

@@ -108,8 +108,8 @@ test("windowLabel names Codex windows by length", () => {
 test("parseCodexLimits reads primary and secondary windows", () => {
   const windows = parseCodexLimits({ rateLimits: { primary: { usedPercent: 26, windowDurationMins: 10080, resetsAt: 1796220439 }, secondary: { usedPercent: 4, windowDurationMins: 300, resetsAt: null } } });
   assert.deepEqual(windows, [
-    { label: "Current week (7 days)", pct: 26, resetsAt: new Date(1796220439 * 1000).toISOString() },
-    { label: "Current session (5 hours)", pct: 4, resetsAt: null },
+    { label: "Current week (7 days)", pct: 26, windowMins: 10080, resetsAt: new Date(1796220439 * 1000).toISOString() },
+    { label: "Current session (5 hours)", pct: 4, windowMins: 300, resetsAt: null },
   ]);
   assert.deepEqual(parseCodexLimits({ rateLimits: { primary: null, secondary: { usedPercent: "x" } } }), []);
   assert.deepEqual(parseCodexLimits(null), []);
@@ -181,4 +181,9 @@ test("a Codex error answer with nothing cached keeps the tab hidden", async () =
   const snapshot = await codexLimits(() => ({ error: true })).usage.sync();
   assert.equal(snapshot.available, false);
   assert.equal(snapshot.error, "Codex usage unavailable");
+});
+
+test("usageWindow keeps a valid window length so pace survives the cache", () => {
+  assert.equal(usageWindow({ label: "W", pct: 1, windowMins: 300 }).windowMins, 300);
+  assert.equal("windowMins" in usageWindow({ label: "W", pct: 1, windowMins: -5 }), false);
 });

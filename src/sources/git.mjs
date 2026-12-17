@@ -322,6 +322,11 @@ export function parsePullRequest(output, branch) {
   return { title, body: cleanMultiline(lines.slice(at + 1).join("\n"), MAX_BODY_CHARS) };
 }
 
+async function newestChange(dir, files) {
+  const times = await Promise.all(files.slice(0, MAX_STATS).map((file) => fs.lstat(path.join(dir, file.path)).then((info) => info.mtimeMs, () => 0)));
+  return Math.max(0, ...times);
+}
+
 function errorLine(text) {
   const raw = String(text ?? "");
   if (raw.includes("[rejected]")) return "rejected, the remote has new commits: pull first";
@@ -527,12 +532,7 @@ export function createGit({ git, gh, claude, now = Date.now, aiEnabled = () => f
   async function summarize(child) {
     const parsed = await autoStatus(child.path);
     if (!parsed) return { ...child, changed: 0, activity: 0 };
-    const times = await Promise.all(
-      parsed.files.slice(0, MAX_STATS).map((file) =>
-        fs.lstat(path.join(child.path, file.path)).then((info) => info.mtimeMs, () => 0),
-      ),
-    );
-    return { ...child, changed: parsed.files.length, activity: Math.max(0, ...times) };
+    return { ...child, changed: parsed.files.length, activity: await newestChange(child.path, parsed.files) };
   }
 
   function newest(repos) {
@@ -803,6 +803,20 @@ export function createGit({ git, gh, claude, now = Date.now, aiEnabled = () => f
     },
 
     sync,
+
+    repoPath() {
+      return current?.path ?? null;
+    },
+
+    async inspect(cwd) {
+      try {
+        const parsed = await autoStatus(cwd);
+        if (!parsed) return null;
+        return { changed: parsed.files.length, activity: await newestChange(cwd, parsed.files) };
+      } catch {
+        return null;
+      }
+    },
 
     idle() {
       return Promise.allSettled([pending, remotePending, fetchPending]).then(() => undefined);

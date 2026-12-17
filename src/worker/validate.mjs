@@ -3,7 +3,7 @@ import { clean } from "../lib/sanitize.mjs";
 const MAX_TEXT = 500;
 export const MAX_SHIFT = 520;
 export const MAX_OFFSET = 260;
-export const KEPT_CODES = new Set(["busy", "no_repo", "invalid_params", "ai_disabled", "no_pr"]);
+export const KEPT_CODES = new Set(["busy", "no_repo", "invalid_params", "ai_disabled", "no_pr", "dirty"]);
 
 export function invalid(message) {
   const error = new Error(message);
@@ -56,6 +56,14 @@ export function parsePath(input) {
   const value = text(fields(input, ["path"]).path, "path");
   if (!value) throw invalid("path is required");
   return { path: value };
+}
+
+export function parseWorktree(input) {
+  const { path, force } = fields(input, ["path", "force"]);
+  const value = text(path, "path");
+  if (!value) throw invalid("path is required");
+  if (force !== undefined && typeof force !== "boolean") throw invalid("force must be a boolean");
+  return { path: value, force: force === true };
 }
 
 export function parseWorkspaceId(input) {

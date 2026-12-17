@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { friendlyError, parseCommit, parseNone, parsePath, parseWorkspaceId, parseShift, parseSource, parseUrl } from "../src/worker/validate.mjs";
+import { friendlyError, parseCommit, parseNone, parsePath, parseWorkspaceId, parseWorktree, parseShift, parseSource, parseUrl } from "../src/worker/validate.mjs";
 
 const rejects = (fn, input) => assert.throws(() => fn(input), (error) => error.code === "invalid_params");
 
@@ -53,4 +53,15 @@ test("parseWorkspaceId requires a bounded id and nothing else", () => {
   assert.deepEqual(parseWorkspaceId({ id: "identity:wt2:local:abc" }), { id: "identity:wt2:local:abc" });
   assert.deepEqual(parseWorkspaceId({ id: "x".repeat(200) }), { id: "x".repeat(200) });
   for (const bad of [undefined, null, {}, { id: "" }, { id: 5 }, { id: "x".repeat(201) }, { id: "a", extra: 1 }, [], "a"]) rejects(parseWorkspaceId, bad);
+});
+
+test("parseWorktree takes a bounded path and an optional boolean force", () => {
+  assert.deepEqual(parseWorktree({ path: "/w/a" }), { path: "/w/a", force: false });
+  assert.deepEqual(parseWorktree({ path: "/w/a", force: true }), { path: "/w/a", force: true });
+  assert.deepEqual(parseWorktree({ path: "/w/a", force: false }), { path: "/w/a", force: false });
+  for (const bad of [undefined, {}, { path: "" }, { path: 1 }, { path: "x".repeat(501) }, { path: "/w", force: "true" }, { path: "/w", force: 1 }, { path: "/w", other: 1 }]) rejects(parseWorktree, bad);
+});
+
+test("friendlyError keeps the dirty code so the panel can ask again", () => {
+  assert.equal(friendlyError(Object.assign(new Error("has uncommitted changes"), { code: "dirty" })).code, "dirty");
 });

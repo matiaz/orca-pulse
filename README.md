@@ -1,9 +1,10 @@
 # Pulse
 
-A right-sidebar panel for [Orca](https://github.com/stablyai/orca) that keeps three things in view while you work:
+A right-sidebar panel for [Orca](https://github.com/stablyai/orca) that keeps four things in view while you work:
 
 - **Activity.** Your GitHub contributions, Claude Code spend or Codex tokens drawn as a contribution calendar, with Claude Code and Codex plan limits.
 - **Pull requests.** Every open PR you authored, are assigned to, or were asked to review, ranked by what it needs from you next.
+- **Worktrees.** Every git worktree of the focused repository, when each was created and last changed, with a confirmed delete.
 - **Git.** The changes in the focused workspace, with buttons to stage, write a commit message with Claude, commit, pull, push, and open a pull request.
 
 Pulse is a port of [herdr-pulse](https://github.com/matiaz/herdr-pulse). It is plain Node ESM with no runtime dependencies and no build step.
@@ -66,6 +67,14 @@ Hover a day for its value. **‹** and **›** page 4 weeks at a time, **today**
 ### Plan limits
 
 Each AI tab shows its usage as bars (yellow at 70%, red at 90%) with reset times. The GitHub tab shows none.
+
+Below them, a **pace** bar for each window with a known length and reset time (**Session pace**, **Week pace**) answers "will I use this window fully without running out?". It projects your usage at the reset from the share used and the share of the window already gone (`used ÷ elapsed`). In the first quarter of a window the projection is pulled toward an even pace, so a burst in the first minutes doesn't swing it wildly. The bar fills to the projection and is colored by what to do:
+
+- **Red, slow down:** above 105% by the reset. The text says when you would hit the limit at this rate.
+- **Green, on pace:** 80–105% by the reset.
+- **Amber, speed up:** under 80% by the reset. The text says how much would go unused, since unused usage is lost at the reset.
+
+Hover a pace bar for the numbers behind it. Turn off **Show usage pace** to hide them.
 
 - **Claude Code:** your 5-hour and 7-day usage, the numbers Claude Code's `/usage` shows; needs a Claude Pro or Max login. Turn off **Show Claude plan limits** if you don't want Pulse to read your Claude Code OAuth token. When enabled, Pulse reads the token on each refresh: from the macOS keychain (`Claude Code-credentials`) on macOS, or from `<claude config folder>/.credentials.json` on other platforms. It sends the token only to `https://api.anthropic.com/api/oauth/usage`, every 2 minutes, backing off 10 minutes after a 401, 403 or 429.
 - **Codex:** your Codex plan windows (for example the 7-day window), read every 5 minutes by starting `codex app-server` and asking it `account/rateLimits/read`, the same request the Codex app makes. Codex talks to OpenAI with its own sign-in; Pulse never reads the Codex token. Needs `codex` on `PATH` and a ChatGPT sign-in.
@@ -182,6 +191,22 @@ In the background, Pulse reads `git status` every 2 seconds, runs `git fetch --p
 
 Buttons you press behave like running git in a terminal. See [SECURITY.md](SECURITY.md).
 
+### Worktrees box
+
+Lists every git worktree of the repository shown in the Git box, from `git worktree list`. That includes worktrees made outside Orca, which Orca's own sidebar hides by default. The main checkout comes first, then the rest, most recently modified first.
+
+Each row shows the folder name, branch, short commit, and badges for **main**, **you are here**, **locked**, **folder missing** and the number of uncommitted changes. Below that:
+
+- **created**: when git made the worktree's folder under `.git/worktrees/`. Git stores no creation date, so this is the closest record. It reads `unknown` when the file system keeps no creation time.
+- **modified**: the newest of the worktree's last commit and its uncommitted files. Hover for the exact dates.
+
+**delete** asks first: the button turns into **Delete?**, or **Discard changes?** when the worktree has uncommitted changes (or Pulse cannot read its status), and only a second click within 5 seconds removes it. Pulse then runs `git worktree remove` (with `--force` only after the **Discard changes?** confirmation) and Orca drops the workspace by itself.
+
+- Only the folder goes. The **branch is kept**, so committed work stays reachable; delete the branch yourself when you no longer need it.
+- A worktree exists only on your machine. Removing it never touches the remote or GitHub, and a branch you pushed stays pushed.
+- The main checkout, the worktree you are in, and locked worktrees have no delete button.
+- If files changed between the list refresh and your click, Pulse refuses and asks again with **Discard changes?**.
+
 ### Status bar and notifications
 
 - **Status bar:** a summary of the most urgent PR badge (for example `2 to merge` or `1 CI failed`), plus the Claude 5-hour plan usage when Claude plan limits are on. Its color follows the worst state, and the tooltip lists every count. Clicking it toggles the sidebar.
@@ -193,6 +218,7 @@ Buttons you press behave like running git in a terminal. See [SECURITY.md](SECUR
 | Source | Interval |
 | --- | --- |
 | git status | 2 s |
+| worktrees | 20 s, and right after a workspace is created or removed |
 | git fetch | 2 min |
 | branch PR and checks, or pushed commit checks | 60 s, and right after a push |
 | pull requests | 2 min |
@@ -211,6 +237,7 @@ Under Settings → Plugins → Pulse.
 | `heatmap.defaultSource` | Heatmap source | `github` | Tab shown until you pick one in the panel: `github` (GitHub contributions), `claude` (Claude cost) or `codex` (Codex tokens). A tool tab that is off or has no usage falls back to GitHub. After you pick, the panel remembers your choice. |
 | `usage.claude` | Show usage: Claude Code | `true` | Show the Claude tab when Claude Code usage is found. When off, Pulse also stops reading transcripts and plan limits. |
 | `usage.codex` | Show usage: Codex | `true` | Show the Codex tab when Codex usage is found. When off, Pulse stops reading Codex logs and running `codex app-server`. |
+| `usage.pace` | Show usage pace | `true` | Show the Session pace and Week pace bars below the Claude and Codex plan limits. |
 | `notifications.prs` | Notify on pull request changes | `true` | Desktop notification when a PR becomes ready to merge or its CI fails, and when Pulse starts a review or merges. |
 | `git.aiMessages` | AI commit and PR messages | `true` | Show **message** and let **create pr** write the title and description with your local `claude` CLI. When off, **create pr** uses `gh pr create --fill`. |
 | `claude.configDir` | Claude config folder | `""` | Absolute path to the Claude Code config folder, used for transcripts and (outside macOS) credentials. Empty uses `$CLAUDE_CONFIG_DIR` if the worker sees it, otherwise `~/.claude`. |
