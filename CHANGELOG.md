@@ -2,7 +2,7 @@
 
 Releases are tagged `vX.Y.Z`. Update with `orca plugin update matiaz.pulse`.
 
-## Unreleased
+## 0.4.0
 
 - Worktrees box below Pull requests. It lists every git worktree of the focused repository, including ones made outside Orca, with when each was created and last modified and how many uncommitted changes it has. **delete** asks for a second click (**Discard changes?** when there are uncommitted changes) and runs `git worktree remove`. The branch is always kept.
 - Pace bars. Below the Claude and Codex plan-limit bars, a **Session pace** and **Week pace** bar project where each window ends at your current rate: red **slow down** (you would run out before the reset, with when), green **on pace** (about 80–105% by the reset), amber **speed up** (part of the window would go unused). New setting **Show usage pace** (on by default) hides them.
